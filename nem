@@ -1,0 +1,2351 @@
+<?php
+/**
+* Anvogue Child Theme Functions
+*
+* WooCommerce 9.8.5 ve WordPress 6.8 ile uyumlu
+* Güncellenme Tarihi: 2024
+*/
+// Doğrudan erişimi engelle
+if (!defined('ABSPATH')) {
+    exit;
+}
+
+// Define Constants
+define('ANVOGUE_CHILD_VERSION', '1.0.1');
+define('ANVOGUE_CHILD_DIR', get_stylesheet_directory());
+define('ANVOGUE_CHILD_URI', get_stylesheet_directory_uri());
+
+// Start session if not already started
+function ongaraj_start_session() {
+    if (!session_id() && !headers_sent()) {
+        session_start();
+    }
+}
+add_action('init', 'ongaraj_start_session', 1);
+
+// Enqueue scripts and styles
+function anvogue_child_enqueue_styles() {
+    // Enqueue parent theme style
+    wp_enqueue_style(
+        'anvogue-style',
+        get_template_directory_uri() . '/style.css',
+        array(),
+        wp_get_theme('anvogue')->get('Version')
+    );
+    
+    // Enqueue child theme style
+    wp_enqueue_style(
+        'anvogue-child-style',
+        get_stylesheet_directory_uri() . '/style.css',
+        array('anvogue-style'),
+        wp_get_theme()->get('Version')
+    );
+    
+    // 404 sayfası için stil dosyasını ekle
+    if (is_404()) {
+        wp_enqueue_style('ongaraj-404', get_stylesheet_directory_uri() . '/assets/css/404.css', array(), '1.0.0');
+    }
+    
+    // Enqueue compatible products styles if needed
+    if (is_page('uyumlu-urunler')) {
+        wp_enqueue_style('compatible-products', get_stylesheet_directory_uri() . '/assets/css/compatible-products.css');
+    }
+
+    // Checkout sayfası için özel nonce yönetimi
+    if (is_checkout()) {
+        wp_enqueue_style('checkout-aparat', plugins_url('/vehicle-showcase/assets/css/checkout-aparat.css'), array(), '1.0');
+        wp_enqueue_script('checkout-aparat', plugins_url('/vehicle-showcase/assets/js/checkout-aparat.js'), array('jquery'), '1.0', true);
+        
+        // Checkout için tüm nonce'ları tek seferde localize et
+        wp_localize_script('checkout-aparat', 'checkoutAparatData', array(
+            'ajax_url' => admin_url('admin-ajax.php'),
+            'add_aparat_nonce' => wp_create_nonce('add-aparat-to-cart'),
+            'checkout_nonce' => wp_create_nonce('checkout_actions'),
+            'address_nonce' => wp_create_nonce('address_actions'),
+            'update_cart_nonce' => wp_create_nonce('update-cart')
+        ));
+    }
+    
+    wp_enqueue_style('font-awesome', 'https://cdnjs.cloudflare.com/ajax/libs/font-awesome/5.15.4/css/all.min.css', array(), '5.15.4');
+    wp_enqueue_script('custom-quantity', get_stylesheet_directory_uri() . '/assets/js/custom-quantity.js', array('jquery'), '1.0', true);
+    
+    // Enqueue child theme script
+    wp_enqueue_script(
+        'anvogue-child-script',
+        get_stylesheet_directory_uri() . '/assets/js/child-script.js',
+        array('jquery'),
+        wp_get_theme()->get('Version'),
+        true
+    );
+}
+add_action('wp_enqueue_scripts', 'anvogue_child_enqueue_styles', 101);
+
+// Session data management functions
+function save_session_data($key, $value) {
+    $_SESSION[$key] = $value;
+}
+
+function get_session_data($key) {
+    return isset($_SESSION[$key]) ? $_SESSION[$key] : null;
+}
+
+// Compatible Products Template
+function register_compatible_products_template() {
+    $post_type_object = get_post_type_object('page');
+    $post_type_object->template = array(
+        array('core/paragraph', array(
+            'placeholder' => 'Bu, Uyumlu Ürünler şablonudur.'
+        )),
+    );
+}
+add_action('init', 'register_compatible_products_template');
+
+function add_compatible_products_template($templates) {
+    $templates['page-compatible-products.php'] = 'Uyumlu Ürünler';
+    return $templates;
+}
+add_filter('theme_page_templates', 'add_compatible_products_template');
+
+// Get matched products
+function get_matched_products($pillars_data, $car_model) {
+    $args = array(
+        'post_type' => 'product',
+        'posts_per_page' => -1,
+        'meta_query' => array(
+            array(
+                'key' => 'ongaraj_ledbul_code',
+                'value' => $pillars_data,
+                'compare' => 'IN'
+            )
+        )
+    );
+
+    $products = new WP_Query($args);
+    
+    if ($products->have_posts()) {
+        echo '<div class="vehicle-showcase-wrapper">';
+        echo '<div class="vehicle-grid-container">';
+        echo '<div class="vehicle-grid">';
+        
+        while ($products->have_posts()) {
+            $products->the_post();
+            $product = wc_get_product(get_the_ID());
+            
+            $excluded_cars = get_post_meta(get_the_ID(), 'excluded_cars', true);
+            $excluded_cars_array = array_map('trim', explode(',', $excluded_cars));
+            
+            $should_exclude = false;
+            foreach ($excluded_cars_array as $excluded_car) {
+                if (!empty($excluded_car) && preg_match('/^' . preg_quote($excluded_car, '/') . '\s/i', $car_model)) {
+                    $should_exclude = true;
+                    break;
+                }
+            }
+            
+            if (!$should_exclude) {
+                ongaraj_output_product_card($product);
+            }
+        }
+        
+        echo '</div>';
+        echo '</div>';
+        echo '</div>';
+    }
+    wp_reset_postdata();
+}
+
+// Cart and order management
+function save_car_info_to_cart_item($cart_item_data, $product_id) {
+    $car_info_keys = array('car_year', 'car_brand', 'car_model', 'position', 'technology');
+    $car_info = array();
+    
+    foreach ($car_info_keys as $key) {
+        if (isset($_SESSION[$key])) {
+            $car_info[$key] = sanitize_text_field($_SESSION[$key]);
+        }
+    }
+    
+    if (!empty($car_info)) {
+        $cart_item_data['car_info'] = $car_info;
+    }
+    
+    return $cart_item_data;
+}
+add_filter('woocommerce_add_cart_item_data', 'save_car_info_to_cart_item', 10, 2);
+
+function add_car_info_to_order($order, $data) {
+    foreach (WC()->cart->get_cart() as $cart_item) {
+        if (isset($cart_item['car_info'])) {
+            $order->update_meta_data('_car_info', $cart_item['car_info']);
+            break;
+        }
+    }
+}
+add_action('woocommerce_checkout_create_order', 'add_car_info_to_order', 10, 2);
+
+function add_car_info_to_order_meta($order_id) {
+    $order = wc_get_order($order_id);
+    $car_info = $order->get_meta('_car_info');
+    
+    if ($car_info) {
+        $car_info_string = sprintf(
+            '%s %s %s %s %s',
+            $car_info['car_year'] ?? '',
+            $car_info['car_brand'] ?? '',
+            $car_info['car_model'] ?? '',
+            !empty($car_info['position']) ? '- ' . $car_info['position'] : '',
+            !empty($car_info['technology']) ? '(' . $car_info['technology'] . ')' : ''
+        );
+        
+        foreach ($order->get_items() as $item_id => $item) {
+            wc_add_order_item_meta($item_id, 'Araç Bilgisi', $car_info_string);
+            break;
+        }
+    }
+}
+add_action('woocommerce_checkout_update_order_meta', 'add_car_info_to_order_meta');
+
+function display_car_info_in_admin_order($order) {
+    foreach ($order->get_items() as $item_id => $item) {
+        $car_info = wc_get_order_item_meta($item_id, 'Araç Bilgisi', true);
+        if ($car_info) {
+            echo '<p><strong>Araç Bilgisi:</strong> ' . esc_html($car_info) . '</p>';
+            break;
+        }
+    }
+}
+add_action('woocommerce_admin_order_data_after_billing_address', 'display_car_info_in_admin_order', 10, 1);
+
+// Compatible aparats in checkout
+function display_compatible_aparats_in_checkout() {
+    // Debug için
+    error_log('Checkout fonksiyonu çalışıyor');
+    
+    if (!is_checkout() || is_wc_endpoint_url('order-received') || !WC()->cart) {
+        error_log('Checkout kontrolü başarısız');
+        return;
+    }
+
+    if (ongaraj_cart_has_aparat()) {
+        error_log('Sepette zaten aparat var');
+        return;
+    }
+
+    $car_model = ongaraj_get_cart_car_model();
+    error_log('Araç modeli: ' . $car_model);
+    
+    if (!empty($car_model)) {
+        $args = array(
+            'post_type' => 'product',
+            'posts_per_page' => -1,
+            'meta_query' => array(
+                array(
+                    'key' => 'aparat_uyum',
+                    'value' => $car_model,
+                    'compare' => 'LIKE'
+                )
+            )
+        );
+        
+        $compatible_products = new WP_Query($args);
+        error_log('Bulunan uyumlu ürün sayısı: ' . $compatible_products->post_count);
+        
+        if ($compatible_products->have_posts()) {
+            echo '<div class="compatible-aparats-container">';
+            while ($compatible_products->have_posts()) {
+                $compatible_products->the_post();
+                $product = wc_get_product(get_the_ID());
+                if ($product) {
+                    // Template yolunu debug et
+                    $template_path = WP_PLUGIN_DIR . '/vehicle-showcase/templates/checkout-aparat-card.php';
+                    include($template_path);
+                }
+            }
+            echo '</div>';
+        }
+        wp_reset_postdata();
+    }
+}
+
+// Yeni hook ekle - ongaraj-navigation'dan sonra göster
+add_action('ongaraj_after_navigation', 'display_compatible_aparats_in_checkout', 10);
+
+// Helper functions for checkout aparats
+function ongaraj_cart_has_aparat() {
+    if (!WC()->cart) {
+        return false;
+    }
+    
+    foreach (WC()->cart->get_cart() as $cart_item) {
+        if (!empty(get_post_meta($cart_item['product_id'], 'aparat_uyum', true))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function ongaraj_get_cart_car_model() {
+    if (!WC()->cart) {
+        return '';
+    }
+    
+    foreach (WC()->cart->get_cart() as $cart_item) {
+        // Önce session'dan kontrol et
+        if (session_id() && isset($_SESSION['car_model'])) {
+            $model = sanitize_text_field($_SESSION['car_model']);
+            return strtok($model, ' ');
+        }
+        
+        // Sonra cart_item'dan kontrol et
+        if (isset($cart_item['car_info']['car_model'])) {
+            $model = sanitize_text_field($cart_item['car_info']['car_model']);
+            return strtok($model, ' ');
+        }
+    }
+    return '';
+}
+
+// AJAX handler for adding aparat to cart - Nonce kontrolü düzeltildi
+function handle_add_aparat_to_cart() {
+    // Nonce kontrolü güncellendi
+    if (!check_ajax_referer('add-aparat-to-cart', 'nonce', false)) {
+        wp_send_json_error(array('message' => 'Güvenlik doğrulaması başarısız.'));
+        return;
+    }
+
+    $product_id = isset($_POST['product_id']) ? absint($_POST['product_id']) : 0;
+    
+    if ($product_id > 0) {
+        $product = wc_get_product($product_id);
+        if ($product && $product->is_in_stock()) {
+            $max_purchase = $product->get_max_purchase_quantity();
+            $stock_quantity = $product->get_stock_quantity();
+            $max_purchase = ($max_purchase === -1 || $max_purchase > $stock_quantity) ? $stock_quantity : min($max_purchase, $stock_quantity);
+            
+            $current_quantity = WC()->cart->get_cart_item_quantity($product_id);
+            if ($current_quantity < $max_purchase) {
+                WC()->cart->add_to_cart($product_id, 1);
+                WC()->cart->calculate_totals();
+                
+                wp_send_json_success(array(
+                    'fragments' => apply_filters('woocommerce_update_order_review_fragments', array()),
+                    'cart_hash' => WC()->cart->get_cart_hash()
+                ));
+            } else {
+                wp_send_json_error(array('message' => 'Maksimum satın alma miktarına ulaşıldı.'));
+            }
+        }
+    }
+    wp_send_json_error(array('message' => 'Ürün sepete eklenemedi.'));
+}
+add_action('wp_ajax_add_aparat_to_cart', 'handle_add_aparat_to_cart');
+add_action('wp_ajax_nopriv_add_aparat_to_cart', 'handle_add_aparat_to_cart');
+
+// Conditional template loading
+function load_template_part($slug, $name = null) {
+    $template = '';
+    $name = (string) $name;
+    if ($name && should_show_section($name)) {
+        $template = locate_template(array(
+            "template-parts/{$slug}-{$name}.php",
+            "template-parts/{$slug}/{$name}.php"
+        ));
+    }
+    
+    if ($template) {
+        load_template($template, false);
+    }
+}
+
+// Admin assets enqueue
+function ongaraj_admin_assets($hook) {
+    if (($hook == 'post.php' || $hook == 'post-new.php') && get_post_type() == 'product' || $hook == 'toplevel_page_ongaraj-settings') {
+        wp_enqueue_style('ongaraj-admin', get_stylesheet_directory_uri() . '/assets/css/admin.css', array(), '1.0.0');
+    }
+}
+
+// Text domain loading
+function ongaraj_load_textdomains() {
+    load_theme_textdomain('ongaraj', get_stylesheet_directory_uri() . '/languages');
+}
+add_action('after_setup_theme', 'ongaraj_load_textdomains');
+
+function ongaraj_plugin_textdomains() {
+    if (defined('WC_PLUGIN_FILE')) {
+        load_textdomain('woocommerce', WP_LANG_DIR . '/plugins/woocommerce-' . determine_locale() . '.mo');
+    }
+    if (defined('JETPACK__PLUGIN_DIR')) {
+        load_textdomain('jetpack', WP_LANG_DIR . '/plugins/jetpack-' . determine_locale() . '.mo');
+    }
+}
+add_action('plugins_loaded', 'ongaraj_plugin_textdomains', 20);
+
+function ongaraj_textdomain_setup() {
+    remove_action('plugins_loaded', array('WC_Language_Pack_Upgrader', 'download_language_packs'), 1);
+    remove_action('plugins_loaded', array('Jetpack', 'load_textdomain'), 1);
+}
+add_action('init', 'ongaraj_textdomain_setup', 1);
+
+// YITH WooCommerce Wishlist customization
+function customize_yith_wcwl_settings() {
+    if (class_exists('YITH_WCWL')) {
+        add_filter('yith_wcwl_button_label', function () { return '♡'; });
+        add_filter('yith_wcwl_button_added_label', function () { return '♥'; });
+        add_filter('yith_wcwl_positions', function ($positions) {
+            return array(
+                'add-to-cart' => array('hook' => 'woocommerce_after_add_to_cart_button', 'priority' => 31)
+            );
+        });
+        add_filter('yith_wcwl_add_to_wishlist_params', function ($additional_params) {
+            $additional_params['container_classes'] = 'ongaraj-wishlist-wrapper';
+            return $additional_params;
+        });
+    }
+}
+add_action('init', 'customize_yith_wcwl_settings');
+
+function ongaraj_enqueue_checkout_assets() {
+    if (is_checkout()) {
+        wp_enqueue_style('ongaraj-checkout', get_stylesheet_directory_uri() . '/assets/css/checkout.css', array(), '1.0.0');
+        wp_enqueue_script('ongaraj-checkout', get_stylesheet_directory_uri() . '/assets/js/checkout.js', array('jquery'), '1.0.0', true);
+        
+        // Checkout için nonce'ları localize et
+        wp_localize_script('ongaraj-checkout', 'ongarajCheckout', array(
+            'ajaxUrl' => admin_url('admin-ajax.php'),
+            'checkout_nonce' => wp_create_nonce('checkout_actions'),
+            'address_nonce' => wp_create_nonce('address_actions')
+        ));
+    }
+}
+add_action('wp_enqueue_scripts', 'ongaraj_enqueue_checkout_assets');
+
+// WooCommerce checkout alanlarını özelleştir
+function custom_override_checkout_fields($fields) {
+    // Gereksiz alanları kaldır
+    unset($fields['billing']['billing_postcode']);
+    unset($fields['billing']['billing_country']);
+    unset($fields['shipping']['shipping_postcode']);
+    unset($fields['shipping']['shipping_country']);
+    
+    // Adres validasyonunu devre dışı bırak
+    $fields['billing']['billing_address_1']['validate'] = array();
+    $fields['billing']['billing_address_1']['required'] = true;
+    $fields['billing']['billing_address_1']['type'] = 'textarea';
+    $fields['billing']['billing_address_1']['custom_attributes'] = array(
+        'minlength' => '10'
+    );
+    
+    // E-posta alanını isteğe bağlı yap
+    $fields['billing']['billing_email']['required'] = false;
+    $fields['billing']['billing_email']['class'] = array('form-row-wide');
+    $fields['billing']['billing_email']['priority'] = 30;
+    
+    // Araç bilgisi alanını ekle
+    $fields['order']['vehicle_info'] = array(
+        'type'        => 'textarea',
+        'label'       => 'Araç marka model ve yılını yazın',
+        'placeholder' => 'Örn: Ford Focus 2018',
+        'required'    => true,
+        'class'       => array('form-row-wide'),
+        'priority'    => 90,
+        'description' => 'Siparişinizin hatasız gelmesi için aracınızın markası, modeli ve model yılını mutlaka belirtiniz.',
+        'custom_attributes' => array(
+            'minlength' => '5'
+        )
+    );
+    
+    return $fields;
+}
+add_filter('woocommerce_checkout_fields', 'custom_override_checkout_fields', 99);
+
+// WooCommerce adres validasyonunu tamamen devre dışı bırak
+add_filter('woocommerce_checkout_posted_data', function($data) {
+    if (isset($data['billing_address_1']) && !empty($data['billing_address_1'])) {
+        return $data;
+    }
+    return $data;
+}, 99);
+
+// İl validasyonunu özelleştir
+add_filter('woocommerce_default_address_fields', function($fields) {
+    $fields['state']['validate'] = array();
+    return $fields;
+}, 999);
+
+// Checkout verilerini düzenle
+add_filter('woocommerce_checkout_posted_data', function($data) {
+    // İl değerini text olarak güncelle
+    if (isset($data['billing_state'])) {
+        $states = json_decode(file_get_contents(get_stylesheet_directory() . '/data/turkey.json'), true);
+        foreach ($states as $state) {
+            if ($state['text'] === $data['billing_state']) {
+                // İl geçerli, bir şey yapmaya gerek yok
+                return $data;
+            }
+        }
+    }
+    return $data;
+}, 999);
+
+// Kurumsal fatura validasyonu - Nonce kontrolü eklendi
+add_action('woocommerce_checkout_process', function() {
+    // Nonce kontrolü
+    if (!wp_verify_nonce($_POST['woocommerce-process-checkout-nonce'], 'woocommerce-process_checkout')) {
+        wc_add_notice('Güvenlik doğrulaması başarısız. Lütfen sayfayı yenileyin.', 'error');
+        return;
+    }
+    
+    if (isset($_POST['billing_type']) && $_POST['billing_type'] === 'corporate') {
+        $required_fields = [
+            'billing_company' => 'Firma Adı',
+            'billing_tax_office' => 'Vergi Dairesi',
+            'billing_tax_number' => 'Vergi Numarası'
+        ];
+        
+        foreach ($required_fields as $field => $label) {
+            if (empty($_POST[$field])) {
+                wc_add_notice(sprintf('%s alanı zorunludur.', $label), 'error');
+            }
+        }
+    }
+});
+
+function handle_remove_cart_item() {
+    if (!check_ajax_referer('update-cart', 'security', false)) {
+        wp_send_json_error(array('message' => 'Güvenlik doğrulaması başarısız.'));
+        return;
+    }
+    
+    $cart_item_key = sanitize_text_field($_POST['cart_item_key']);
+    
+    if (WC()->cart->remove_cart_item($cart_item_key)) {
+        WC()->cart->calculate_totals();
+        $response = array(
+            'success' => true,
+            'data' => array(
+                'cart_total' => WC()->cart->get_cart_total(),
+                'cart_count' => WC()->cart->get_cart_contents_count(),
+                'is_empty' => WC()->cart->is_empty(),
+                'cart_hash' => WC()->cart->get_cart_hash()
+            )
+        );
+    } else {
+        $response = array(
+            'success' => false,
+            'message' => 'Ürün silinemedi.'
+        );
+    }
+    wp_send_json($response);
+}
+
+// Varsayılan ödeme yöntemi seçimini kaldır
+add_filter('woocommerce_default_gateway', '__return_empty_string', 999);
+
+// Tüm ödeme yöntemlerinin seçimini kaldır
+add_filter('woocommerce_gateway_order', function($gateways) {
+    foreach ($gateways as $gateway) {
+        $gateway->chosen = false;
+    }
+    return $gateways;
+}, 999);
+
+// JavaScript ile seçimleri kaldır ve nonce yenileme ekle
+add_action('wp_footer', function() {
+    if (is_checkout()) {
+        ?>
+        <script>
+            jQuery(document).ready(function($) {
+                // Nonce'ları güncelle
+                function refreshCheckoutNonces() {
+                    $.ajax({
+                        url: ongarajCheckout.ajaxUrl,
+                        type: 'POST',
+                        data: {
+                            action: 'refresh_checkout_nonces',
+                            security: ongarajCheckout.checkout_nonce
+                        },
+                        success: function(response) {
+                            if (response.success) {
+                                // Nonce'ları güncelle
+                                if (response.data.checkout_nonce) {
+                                    ongarajCheckout.checkout_nonce = response.data.checkout_nonce;
+                                }
+                                if (response.data.address_nonce) {
+                                    ongarajCheckout.address_nonce = response.data.address_nonce;
+                                }
+                                // Form nonce'larını güncelle
+                                $('input[name="woocommerce-process-checkout-nonce"]').val(response.data.process_checkout_nonce);
+                            }
+                        }
+                    });
+                }
+                
+                // Sayfa yüklendiğinde
+                $('input[name="payment_method"]').prop('checked', false);
+                
+                // AJAX sonrası
+                $(document.body).on('updated_checkout', function() {
+                    $('input[name="payment_method"]').prop('checked', false);
+                    // Nonce'ları yenile
+                    refreshCheckoutNonces();
+                });
+                
+                // Her 10 dakikada bir nonce'ları yenile
+                setInterval(refreshCheckoutNonces, 600000);
+                
+                // Sayfanın herhangi bir yerinde güncelleme olduğunda
+                $(document.body).on('payment_method_selected', function() {
+                    if (!$('input[name="payment_method"]:checked').length) {
+                        $('input[name="payment_method"]').prop('checked', false);
+                    }
+                });
+            });
+        </script>
+        <?php
+    }
+}, 999);
+
+// Nonce yenileme AJAX handler'ı ekle
+add_action('wp_ajax_refresh_checkout_nonces', 'refresh_checkout_nonces_handler');
+add_action('wp_ajax_nopriv_refresh_checkout_nonces', 'refresh_checkout_nonces_handler');
+
+function refresh_checkout_nonces_handler() {
+    if (!check_ajax_referer('checkout_actions', 'security', false)) {
+        wp_send_json_error('Güvenlik doğrulaması başarısız');
+        return;
+    }
+    
+    wp_send_json_success(array(
+        'checkout_nonce' => wp_create_nonce('checkout_actions'),
+        'address_nonce' => wp_create_nonce('address_actions'),
+        'process_checkout_nonce' => wp_create_nonce('woocommerce-process_checkout')
+    ));
+}
+
+// Cart ve checkout sayfalarında page title'ı kaldır
+function remove_page_title_on_cart_checkout_account_shop() {
+    if (is_cart() || is_checkout() || is_account_page() || is_shop() || is_product_category() || is_product_tag()) {
+        remove_action('pls_page_title', 'pls_template_page_title');
+        add_filter('pls_show_page_title', '__return_false');
+        
+        // CSS ile de gizle (yedek önlem olarak)
+        add_action('wp_head', function() {
+            ?>
+            <style>
+                .woocommerce-cart .pls-page-title,
+                .woocommerce-checkout .pls-page-title,
+                .woocommerce-account .pls-page-title,
+                .woocommerce-shop .pls-page-title,
+                .tax-product_cat .pls-page-title,
+                .tax-product_tag .pls-page-title {
+                    display: none !important;
+                }
+            </style>
+            <?php
+        });
+    }
+}
+add_action('wp', 'remove_page_title_on_cart_checkout_account_shop');
+
+// Mevcut require
+require_once get_stylesheet_directory() . '/inc/my-account-functions.php';
+
+// Login handler - Nonce kontrolü güncelendi
+function ongaraj_ajax_login() {
+    // Nonce kontrolünü güncelle
+    if (!check_ajax_referer('ongaraj-login-nonce', 'security', false)) {
+        wp_send_json_error(array('message' => 'Güvenlik doğrulaması başarısız.'));
+        return;
+    }
+
+    // Form verilerini al
+    $info = array();
+    $info['user_login'] = sanitize_user($_POST['username']);
+    $info['user_password'] = $_POST['password'];
+    $info['remember'] = isset($_POST['rememberme']);
+
+    // Login işlemi
+    $user_signon = wp_signon($info, false);
+    if (is_wp_error($user_signon)) {
+        wp_send_json_error(array('message' => 'Hatalı kullanıcı adı veya şifre.'));
+    } else {
+        wp_send_json_success(array(
+            'message' => 'Giriş başarılı. Yönlendiriliyorsunuz...',
+            'redirect' => wc_get_page_permalink('myaccount')
+        ));
+    }
+}
+
+// AJAX endpoint'leri
+add_action('wp_ajax_nopriv_ongaraj_login', 'ongaraj_ajax_login');
+
+// Login script ve nonce
+function enqueue_login_scripts() {
+    if (!is_user_logged_in()) {
+        wp_localize_script('ongaraj-auth', 'ongaraj_auth', array(
+            'ajax_url' => admin_url('admin-ajax.php'),
+            'login_nonce' => wp_create_nonce('ongaraj-login-nonce'),
+            'register_nonce' => wp_create_nonce('ongaraj-register-nonce'),
+            'forgot_nonce' => wp_create_nonce('ongaraj-forgot-nonce')
+        ));
+    }
+}
+add_action('wp_enqueue_scripts', 'enqueue_login_scripts');
+
+// Register handler - Nonce kontrolü güncelendi
+function ongaraj_ajax_register() {
+    // Nonce kontrolünü güncelle
+    if (!check_ajax_referer('ongaraj-register-nonce', 'security', false)) {
+        wp_send_json_error(array('message' => 'Güvenlik doğrulaması başarısız.'));
+        return;
+    }
+
+    $email = sanitize_email($_POST['email']);
+    $first_name = sanitize_text_field($_POST['first_name']);
+    $last_name = sanitize_text_field($_POST['last_name']);
+    $password = $_POST['password'];
+
+    if (!is_email($email)) {
+        wp_send_json_error(array('message' => 'Geçersiz e-posta adresi.'));
+        return;
+    }
+
+    if (email_exists($email)) {
+        wp_send_json_error(array('message' => 'Bu e-posta adresi zaten kayıtlı.'));
+        return;
+    }
+
+    $user_id = wc_create_new_customer($email, $email, $password);
+    if (is_wp_error($user_id)) {
+        wp_send_json_error(array('message' => $user_id->get_error_message()));
+        return;
+    }
+
+    // İsim ve soyisim güncelleme
+    wp_update_user(array(
+        'ID' => $user_id,
+        'first_name' => $first_name,
+        'last_name' => $last_name,
+        'display_name' => $first_name . ' ' . $last_name
+    ));
+
+    // Otomatik giriş yap
+    wc_set_customer_auth_cookie($user_id);
+    
+    wp_send_json_success(array(
+        'message' => 'Kayıt başarılı. Yönlendiriliyorsunuz...',
+        'redirect' => wc_get_page_permalink('myaccount')
+    ));
+}
+add_action('wp_ajax_nopriv_ongaraj_register', 'ongaraj_ajax_register');
+
+// Adresleri kaydet - Nonce kontrolü güncelendi
+add_action('wp_ajax_save_address', 'save_customer_address');
+function save_customer_address() {
+    if (!check_ajax_referer('address_actions', 'security', false)) {
+        wp_send_json_error('Güvenlik doğrulaması başarısız');
+        return;
+    }
+    
+    $customer_id = get_current_user_id();
+    $address_id = isset($_POST['address_id']) ? sanitize_text_field($_POST['address_id']) : '';
+
+    // Adres verilerini hazırla
+    $address_data = array(
+        'first_name'    => sanitize_text_field($_POST['shipping_first_name']),
+        'last_name'     => sanitize_text_field($_POST['shipping_last_name']),
+        'address_1'     => sanitize_text_field($_POST['shipping_address_1']),
+        'state'         => sanitize_text_field($_POST['shipping_state']),
+        'city'          => sanitize_text_field($_POST['shipping_city']),
+        'phone'         => sanitize_text_field($_POST['shipping_phone']),
+        'email'         => sanitize_email($_POST['shipping_email']),
+        'billing_type'  => sanitize_text_field($_POST['billing_type'])
+    );
+
+    // Kurumsal bilgileri ekle
+    if (isset($_POST['billing_type']) && $_POST['billing_type'] === 'corporate') {
+        $address_data['company'] = sanitize_text_field($_POST['shipping_company']);
+        $address_data['tax_office'] = sanitize_text_field($_POST['shipping_tax_office']);
+        $address_data['tax_number'] = sanitize_text_field($_POST['shipping_tax_number']);
+    }
+
+    // Mevcut adresleri al
+    $saved_addresses = get_user_meta($customer_id, '_shipping_addresses', true) ?: array();
+    
+    if (empty($address_id)) {
+        // Yeni adres için ID oluştur
+        $address_id = uniqid('address_');
+    }
+
+    // Adresi kaydet
+    $saved_addresses[$address_id] = $address_data;
+    update_user_meta($customer_id, '_shipping_addresses', $saved_addresses);
+
+    wp_send_json_success(array(
+        'message' => 'Adres başarıyla kaydedildi',
+        'address_id' => $address_id
+    ));
+}
+
+// Checkout sayfasında adresleri doldur
+add_filter('woocommerce_checkout_get_value', 'pre_fill_checkout_fields', 10, 2);
+function pre_fill_checkout_fields($value, $input) {
+    // Varsayılan adresi al
+    $customer_id = get_current_user_id();
+    $default_address_id = get_user_meta($customer_id, 'default_shipping_address', true);
+    
+    if ($default_address_id) {
+        $address_data = get_user_meta($customer_id, 'shipping_' . $default_address_id, true);
+        
+        // Alanları eşleştir
+        $field_map = [
+            'billing_first_name' => 'first_name',
+            'billing_last_name' => 'last_name',
+            'billing_company' => 'company',
+            'billing_address_1' => 'address_1',
+            'billing_state' => 'state',
+            'billing_city' => 'city',
+            'billing_phone' => 'phone',
+            'billing_email' => 'email'
+        ];
+        
+        if (isset($field_map[$input]) && isset($address_data[$field_map[$input]])) {
+            return $address_data[$field_map[$input]];
+        }
+    }
+    return $value;
+}
+
+// Checkout sayfasında varsayılan adresi yükle
+add_filter('woocommerce_checkout_get_value', 'load_custom_checkout_fields', 10, 2);
+function load_custom_checkout_fields($value, $input) {
+    if (!is_user_logged_in() || !empty($value)) {
+        return $value;
+    }
+
+    $customer_id = get_current_user_id();
+    $addresses = get_user_meta($customer_id, '_shipping_addresses', true) ?: array();
+    
+    if (empty($addresses)) {
+        return $value;
+    }
+
+    // İlk adresi varsayılan olarak kullan
+    $default_address = reset($addresses);
+    
+    // Alan eşleştirmelerini tanımla
+    $field_mapping = array(
+        'billing_first_name' => 'first_name',
+        'billing_last_name'  => 'last_name',
+        'billing_company'    => 'company',
+        'billing_address_1'  => 'address_1',
+        'billing_state'      => 'state',
+        'billing_city'       => 'city',
+        'billing_phone'      => 'phone',
+        'billing_email'      => 'email'
+    );
+
+    if (isset($field_mapping[$input]) && isset($default_address[$field_mapping[$input]])) {
+        return $default_address[$field_mapping[$input]];
+    }
+
+    return $value;
+}
+
+// Checkout sayfasında il-ilçe verilerini yükle
+add_action('wp_enqueue_scripts', 'load_checkout_scripts');
+function load_checkout_scripts() {
+    if (is_checkout()) {
+        wp_enqueue_script('ongaraj-checkout',
+            get_stylesheet_directory_uri() . '/assets/js/checkout.js',
+            array('jquery'),
+            filemtime(get_stylesheet_directory() . '/assets/js/checkout.js'),
+            true
+        );
+        
+        // İl-ilçe verilerini localize et - Nonce ekle
+        wp_localize_script('ongaraj-checkout', 'ongarajCheckout', array(
+            'ajaxUrl' => admin_url('admin-ajax.php'),
+            'checkout_nonce' => wp_create_nonce('checkout_actions'),
+            'address_nonce' => wp_create_nonce('address_actions')
+        ));
+    }
+}
+
+// Adresi güncelle - Nonce kontrolü güncelendi
+add_action('wp_ajax_update_address', 'update_customer_address');
+function update_customer_address() {
+    if (!check_ajax_referer('address_actions', 'security', false)) {
+        wp_send_json_error('Güvenlik doğrulaması başarısız');
+        return;
+    }
+    
+    $customer_id = get_current_user_id();
+    $address_id = isset($_POST['address_id']) ? sanitize_text_field($_POST['address_id']) : '';
+    
+    if (empty($address_id)) {
+        wp_send_json_error('Adres ID bulunamadı');
+        return;
+    }
+
+    $address_data = array(
+        'first_name' => sanitize_text_field($_POST['shipping_first_name']),
+        'last_name' => sanitize_text_field($_POST['shipping_last_name']),
+        'address_1' => sanitize_text_field($_POST['shipping_address_1']),
+        'state' => sanitize_text_field($_POST['shipping_state']),
+        'city' => sanitize_text_field($_POST['shipping_city']),
+        'phone' => sanitize_text_field($_POST['shipping_phone'])
+    );
+
+    update_user_meta($customer_id, 'shipping_address_' . $address_id, $address_data);
+    wp_send_json_success();
+}
+
+// Adresi sil - Nonce kontrolü güncelendi
+add_action('wp_ajax_delete_address', 'delete_customer_address');
+function delete_customer_address() {
+    if (!check_ajax_referer('address_actions', 'security', false)) {
+        wp_send_json_error('Güvenlik doğrulaması başarısız');
+        return;
+    }
+    
+    $customer_id = get_current_user_id();
+    $address_id = isset($_POST['address_id']) ? sanitize_text_field($_POST['address_id']) : '';
+    
+    if (empty($address_id)) {
+        wp_send_json_error('Adres ID bulunamadı');
+        return;
+    }
+
+    delete_user_meta($customer_id, 'shipping_address_' . $address_id);
+    
+    // Eğer silinen adres varsayılan adres ise, varsayılan adres ayarını da sil
+    $default_address = get_user_meta($customer_id, 'default_shipping_address', true);
+    if ($default_address === $address_id) {
+        delete_user_meta($customer_id, 'default_shipping_address');
+    }
+
+    wp_send_json_success();
+}
+
+// Checkout sayfasında vergi bilgilerini göster
+add_filter('woocommerce_checkout_get_value', function($value, $input) {
+    // Kullanıcı giriş yapmışsa
+    if (!is_user_logged_in()) {
+        return $value;
+    }
+
+    // Seçili adresin ID'sini al
+    $chosen_shipping_address = WC()->session->get('chosen_shipping_address_id');
+    if (!$chosen_shipping_address) {
+        return $value;
+    }
+
+    // Adresi getir
+    $addresses = wc_get_customer_saved_addresses();
+    $address = isset($addresses[$chosen_shipping_address]) ? $addresses[$chosen_shipping_address] : null;
+    if (!$address) {
+        return $value;
+    }
+
+    // Vergi bilgilerini eşle
+    $field_mapping = [
+        'billing_company' => 'company',
+        'billing_tax_office' => 'tax_office',
+        'billing_tax_number' => 'tax_number',
+        'billing_type' => 'billing_type'
+    ];
+
+    if (isset($field_mapping[$input]) && isset($address[$field_mapping[$input]])) {
+        return $address[$field_mapping[$input]];
+    }
+
+    return $value;
+}, 10, 2);
+
+// Checkout sayfasında kurumsal/bireysel seçimini göster
+add_action('woocommerce_before_checkout_billing_form', function($checkout) {
+    // Kargo hesaplamalarını yenile
+    WC()->cart->calculate_shipping();
+    
+    $chosen_shipping_address = WC()->session->get('chosen_shipping_address_id');
+    if (!$chosen_shipping_address) {
+        return;
+    }
+
+    $addresses = wc_get_customer_saved_addresses();
+    $address = isset($addresses[$chosen_shipping_address]) ? $addresses[$chosen_shipping_address] : null;
+    if (!$address || !isset($address['billing_type'])) {
+        return;
+    }
+
+    // Kurumsal seçili ise vergi alanlarını göster
+    if ($address['billing_type'] === 'corporate') {
+        ?>
+        <script>
+        jQuery(document).ready(function($) {
+            $('#billing_company_field').show();
+            $('#billing_tax_office_field').show();
+            $('#billing_tax_number_field').show();
+        });
+        </script>
+        <?php
+    }
+});
+
+// Checkout sayfasında vergi alanlarını kaydet
+add_action('woocommerce_checkout_update_order_meta', function($order_id) {
+    // Kargo bilgilerini kontrol et
+    $cart = WC()->cart;
+    $shipping_packages = WC()->shipping()->get_packages();
+    $chosen_methods = WC()->session->get('chosen_shipping_methods');
+    
+    if (!empty($shipping_packages)) {
+        foreach ($shipping_packages as $package_key => $package) {
+            if (!empty($package['rates'])) {
+                $chosen_method = isset($chosen_methods[$package_key]) ? $chosen_methods[$package_key] : '';
+                foreach ($package['rates'] as $rate) {
+                    if ($rate->method_id === 'free_shipping' && $rate->id === $chosen_method) {
+                        // Ücretsiz kargo ise meta'ya kaydet
+                        update_post_meta($order_id, '_free_shipping', 'yes');
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    // Diğer alanları kaydet
+    $fields = ['billing_tax_office', 'billing_tax_number', 'billing_type'];
+    foreach ($fields as $field) {
+        if (!empty($_POST[$field])) {
+            update_post_meta($order_id, '_' . $field, sanitize_text_field($_POST[$field]));
+        }
+    }
+});
+
+// Kargo hesaplamalarını yönet
+add_filter('woocommerce_package_rates', function($rates, $package) {
+    if (!empty($rates)) {
+        $free_shipping = false;
+        
+        // Ücretsiz kargo var mı kontrol et
+        foreach ($rates as $rate) {
+            if ($rate->method_id === 'free_shipping') {
+                $free_shipping = true;
+                break;
+            }
+        }
+
+        // Ücretsiz kargo varsa diğer metodları kaldır
+        if ($free_shipping) {
+            foreach ($rates as $key => $rate) {
+                if ($rate->method_id !== 'free_shipping') {
+                    unset($rates[$key]);
+                }
+            }
+        }
+    }
+    return $rates;
+}, 100, 2);
+
+// Kargo hesaplamalarını yenile
+add_action('woocommerce_cart_updated', function() {
+    WC()->cart->calculate_shipping();
+}, 10);
+
+// Kargo durumunu kontrol et ve güncelle
+add_action('woocommerce_before_calculate_totals', function($cart) {
+    if (is_admin() && !defined('DOING_AJAX')) {
+        return;
+    }
+
+    // Kargo hesaplamalarını yenile
+    $cart->calculate_shipping();
+    
+    // Ücretsiz kargo kontrolü
+    $has_free_shipping = false;
+    $packages = WC()->shipping()->get_packages();
+    
+    if (!empty($packages)) {
+        foreach ($packages as $package) {
+            if (!empty($package['rates'])) {
+                foreach ($package['rates'] as $rate) {
+                    if ($rate->method_id === 'free_shipping') {
+                        $has_free_shipping = true;
+                        break 2;
+                    }
+                }
+            }
+        }
+    }
+
+    // Ücretsiz kargo varsa session'a kaydet
+    WC()->session->set('has_free_shipping', $has_free_shipping);
+}, 10);
+
+// Checkout sayfasında kayıtlı adresleri göster
+add_action('woocommerce_before_checkout_billing_form', 'ongaraj_display_saved_addresses');
+function ongaraj_display_saved_addresses($checkout) {
+    if (!is_user_logged_in()) return;
+
+    $customer_id = get_current_user_id();
+    $saved_addresses = get_user_meta($customer_id, '_shipping_addresses', true) ?: array();
+
+    if (empty($saved_addresses)) return;
+
+    ?>
+    <div class="ongaraj-saved-addresses">
+        <h3>Kayıtlı Adresleriniz</h3>
+        <div class="addresses-grid">
+            <?php foreach ($saved_addresses as $key => $address): ?>
+                <div class="address-card">
+                    <input type="radio" name="saved_address" value="<?php echo esc_attr($key); ?>"
+                           <?php checked(WC()->session->get('chosen_shipping_address_id'), $key); ?>>
+                    <div class="address-title">
+                        <?php echo esc_html($address['first_name'] . ' ' . $address['last_name']); ?>
+                    </div>
+                    <div class="address-details">
+                        <?php echo esc_html($address['address_1']); ?><br>
+                        <?php echo esc_html($address['state'] . '/' . $address['city']); ?><br>
+                        <?php echo esc_html($address['phone']); ?>
+                    </div>
+                </div>
+            <?php endforeach; ?>
+        </div>
+        <button type="button" class="new-address-btn">
+            <i class="fas fa-plus"></i>
+            Yeni Adres Kullan
+        </button>
+    </div>
+    <?php
+}
+
+// AJAX ile adres detaylarını getir - Nonce kontrolü güncelendi
+add_action('wp_ajax_get_checkout_address', 'get_checkout_address_ajax');
+function get_checkout_address_ajax() {
+    if (!check_ajax_referer('checkout_actions', 'security', false)) {
+        wp_send_json_error('Güvenlik doğrulaması başarısız');
+        return;
+    }
+
+    $address_id = isset($_POST['address_id']) ? $_POST['address_id'] : '';
+    $customer_id = get_current_user_id();
+
+    if (!isset($_POST['address_id']) || !$customer_id) {
+        wp_send_json_error('Geçersiz istek');
+        return;
+    }
+
+    $saved_addresses = get_user_meta($customer_id, '_shipping_addresses', true);
+    
+    if (!empty($saved_addresses) && isset($saved_addresses[$address_id])) {
+        $address = $saved_addresses[$address_id];
+        
+        // Debug için
+        error_log('Adres ID: ' . $address_id);
+        error_log('Adres Bilgileri: ' . print_r($address, true));
+        
+        // İl ve ilçe bilgilerini doğrudan adres verisinden al
+        $address['state'] = isset($address['state']) ? $address['state'] : '';
+        $address['city'] = isset($address['city']) ? $address['city'] : '';
+        
+        wp_send_json_success($address);
+    } else {
+        wp_send_json_error('Adres bulunamadı');
+    }
+}
+
+// İl'e göre ilçeleri getir - Nonce kontrolü güncelendi
+add_action('wp_ajax_get_cities_by_state', 'get_cities_by_state_ajax');
+add_action('wp_ajax_nopriv_get_cities_by_state', 'get_cities_by_state_ajax');
+function get_cities_by_state_ajax() {
+    if (!check_ajax_referer('checkout_actions', 'security', false)) {
+        wp_send_json_error('Güvenlik doğrulaması başarısız');
+        return;
+    }
+    
+    $state = isset($_POST['state']) ? sanitize_text_field($_POST['state']) : '';
+    
+    if (empty($state)) {
+        wp_send_json_error('İl seçilmedi');
+        return;
+    }
+
+    // turkey.json dosyasından il-ilçe verilerini oku
+    $json_file = get_stylesheet_directory() . '/data/turkey.json';
+    $turkey_data = json_decode(file_get_contents($json_file), true);
+
+    // Seçilen ile ait ilçeleri bul
+    $districts = [];
+    foreach ($turkey_data as $province) {
+        if ($province['text'] === $state && isset($province['districts'])) {
+            $districts = array_map(function($district) {
+                return $district['text'];
+            }, $province['districts']);
+            break;
+        }
+    }
+
+    if (!empty($districts)) {
+        wp_send_json_success($districts);
+    } else {
+        wp_send_json_error('İlçe bulunamadı');
+    }
+}
+
+// ... mevcut kodlar ...
+
+// Mini Sepet Fonksiyonlarını Yükle
+require_once get_stylesheet_directory() . '/inc/minicart/minicart-functions.php';
+
+// WooCommerce Sepet Verilerini Al
+function get_minicart_data() {
+    $cart_items = WC()->cart->get_cart();
+    $items = [];
+    
+    foreach ($cart_items as $cart_item_key => $cart_item) {
+        $product = $cart_item['data'];
+        $items[] = [
+            'name' => $product->get_name(),
+            'price' => wc_price($product->get_price()),
+            'quantity' => $cart_item['quantity'],
+            'image' => wp_get_attachment_image_src($product->get_image_id(), 'thumbnail')[0],
+            'remove_url' => wc_get_cart_remove_url($cart_item_key),
+        ];
+    }
+    
+    return $items;
+}
+
+// AJAX Endpoint - Nonce kontrolü güncelendi
+add_action('wp_ajax_nopriv_update_minicart', 'update_minicart');
+add_action('wp_ajax_update_minicart', 'update_minicart');
+function update_minicart() {
+    if (!check_ajax_referer('minicart_nonce', 'security', false)) {
+        wp_send_json_error('Güvenlik doğrulaması başarısız');
+        return;
+    }
+    
+    $items = get_minicart_data();
+    wp_send_json_success($items);
+}
+
+// Order Received sayfası için CSS ve JS
+function enqueue_order_received_assets() {
+    if (is_order_received_page()) {
+        wp_enqueue_style('order-received', get_stylesheet_directory_uri() . '/assets/css/order-received.css', array(), time());
+        wp_enqueue_script('order-received', get_stylesheet_directory_uri() . '/assets/js/order-received.js', array('jquery'), time(), true);
+    }
+}
+add_action('wp_enqueue_scripts', 'enqueue_order_received_assets', 20);
+
+// WooCommerce boş sepet şablonunu tamamen devre dışı bırak
+add_action('init', function() {
+    // Tüm varsayılan boş sepet aksiyonlarını kaldır
+    remove_all_actions('woocommerce_cart_is_empty');
+    // Kendi boş sepet şablonumuzu ekle
+    add_action('woocommerce_cart_is_empty', 'ongaraj_empty_cart_template');
+}, 1);
+
+require_once get_stylesheet_directory() . '/inc/shop-functions.php';
+require_once get_stylesheet_directory() . '/inc/cart-functions.php';
+
+add_action('wp_enqueue_scripts', function() {
+    if (is_shop() || is_product_category() || is_product_tag()) {
+        wp_enqueue_script(
+            'ongaraj-shop-filters',
+            get_stylesheet_directory_uri() . '/assets/js/shop/filters.js',
+            array('jquery'),
+            filemtime(get_stylesheet_directory() . '/assets/js/shop/filters.js'),
+            true
+        );
+        
+        wp_localize_script('ongaraj-shop-filters', 'ongarajShop', array(
+            'ajaxurl' => admin_url('admin-ajax.php'),
+            'nonce' => wp_create_nonce('ongaraj_shop_actions')
+        ));
+    }
+}, 20);
+
+/**
+* Enqueue mobile navbar styles and scripts
+*/
+function anvogue_child_enqueue_mobile_navbar() {
+    // Ana temanın mobile navbar'ını devre dışı bırak
+    remove_action('wp_footer', 'anvogue_add_mobile_navbar');
+    remove_action('wp_enqueue_scripts', 'anvogue_enqueue_mobile_navbar');
+    
+    // Child temanın mobile navbar'ını yükle
+    wp_enqueue_style(
+        'anvogue-mobile-navbar',
+        get_stylesheet_directory_uri() . '/assets/css/mobile-navbar.css',
+        array(),
+        filemtime(get_stylesheet_directory() . '/assets/css/mobile-navbar.css')
+    );
+    
+    wp_enqueue_script(
+        'anvogue-mobile-navbar',
+        get_stylesheet_directory_uri() . '/assets/js/mobile-navbar.js',
+        array('jquery'),
+        filemtime(get_stylesheet_directory() . '/assets/js/mobile-navbar.js'),
+        true
+    );
+}
+add_action('wp_enqueue_scripts', 'anvogue_child_enqueue_mobile_navbar', 5);
+
+/**
+* Add mobile navbar to footer
+*/
+function anvogue_child_add_mobile_navbar() {
+    // Ana temanın mobile navbar'ını devre dışı bırak
+    remove_action('wp_footer', 'anvogue_add_mobile_navbar');
+    // Child temanın mobile navbar'ını yükle
+    get_template_part('template-parts/mobile/mobile-bottom-navbar');
+}
+add_action('wp_footer', 'anvogue_child_add_mobile_navbar', 5);
+
+/**
+* AJAX Product Search Results Template
+*/
+function get_search_results_template($product) {
+    ob_start();
+    ?>
+    <a href="<?php echo esc_url($product->get_permalink()); ?>" class="search-result-item">
+        <div class="result-image">
+            <?php
+            $image_id = $product->get_image_id();
+            $image_url = wp_get_attachment_image_url($image_id, 'thumbnail');
+            if ($image_url) :
+            ?>
+                <img src="<?php echo esc_url($image_url); ?>"
+                     alt="<?php echo esc_attr($product->get_name()); ?>"
+                     class="lazy"
+                     data-src="<?php echo esc_url($image_url); ?>"
+                     loading="lazy">
+            <?php endif; ?>
+        </div>
+        <div class="result-info">
+            <h4><?php echo esc_html($product->get_name()); ?></h4>
+            <?php if ($product->is_in_stock()) : ?>
+                <div class="result-price">
+                    <?php echo $product->get_price_html(); ?>
+                </div>
+            <?php else : ?>
+                <div class="result-stock">
+                    <?php esc_html_e('Stokta Yok', 'anvogue-child'); ?>
+                </div>
+            <?php endif; ?>
+        </div>
+    </a>
+    <?php
+    return ob_get_clean();
+}
+
+/**
+* AJAX Search Handler - Nonce kontrolü güncelendi
+*/
+function mobile_ajax_search() {
+    if (!check_ajax_referer('mobile_search', 'security', false)) {
+        wp_send_json_error('Güvenlik doğrulaması başarısız');
+        return;
+    }
+    
+    $query = sanitize_text_field($_POST['query']);
+    $results = array();
+
+    if (strlen($query) >= 2) {
+        $args = array(
+            'post_type' => 'product',
+            'post_status' => 'publish',
+            'posts_per_page' => 5,
+            's' => $query,
+            'orderby' => 'relevance',
+            'tax_query' => array(
+                array(
+                    'taxonomy' => 'product_visibility',
+                    'field' => 'name',
+                    'terms' => 'exclude-from-search',
+                    'operator' => 'NOT IN',
+                ),
+            ),
+        );
+
+        $products = new WP_Query($args);
+        
+        if ($products->have_posts()) {
+            ob_start();
+            echo '<div class="mobile-search-results-list">';
+            while ($products->have_posts()) {
+                $products->the_post();
+                $product = wc_get_product(get_the_ID());
+                echo get_search_results_template($product);
+            }
+            echo '</div>';
+            
+            if ($products->found_posts > 5) {
+                echo '<div class="search-results-more">
+                    <a href="' . esc_url(add_query_arg('s', $query, get_permalink(wc_get_page_id('shop')))) . '" class="view-all-results">
+                        ' . sprintf(__('Tüm sonuçları gör (%d)', 'anvogue-child'), $products->found_posts) . '
+                    </a>
+                </div>';
+            }
+            
+            $results['html'] = ob_get_clean();
+            $results['count'] = $products->found_posts;
+        } else {
+            $results['html'] = '<div class="no-results">
+                <i class="fas fa-search"></i>
+                <p>' . __('Sonuç bulunamadı', 'anvogue-child') . '</p>
+            </div>';
+            $results['count'] = 0;
+        }
+        wp_reset_postdata();
+    }
+
+    wp_send_json_success($results);
+}
+add_action('wp_ajax_mobile_product_search', 'mobile_ajax_search');
+add_action('wp_ajax_nopriv_mobile_product_search', 'mobile_ajax_search');
+
+/**
+* Performans Optimizasyonları
+*/
+function mobile_nav_performance_optimizations() {
+    // Kategori sorguları için önbellek
+    add_action('pre_get_terms', function($query) {
+        if (isset($query->query_vars['taxonomy']) && $query->query_vars['taxonomy'] === 'product_cat') {
+            $query->query_vars['cache_domain'] = 'mobile_nav_cats';
+        }
+    });
+
+    // Resim optimizasyonu
+    add_filter('wp_get_attachment_image_attributes', function($attr) {
+        $attr['loading'] = 'lazy';
+        return $attr;
+    });
+
+    // Menü önbelleği
+    add_filter('wp_nav_menu_objects', function($items) {
+        wp_cache_set('mobile_nav_menu_' . md5(serialize($items)), $items, '', 300);
+        return $items;
+    });
+}
+add_action('init', 'mobile_nav_performance_optimizations');
+
+// Script localization için ek parametreler
+function mobile_nav_localize_script() {
+    wp_localize_script('anvogue-mobile-navbar', 'mobileNavParams', array(
+        'ajaxurl' => admin_url('admin-ajax.php'),
+        'search_nonce' => wp_create_nonce('mobile_search'),
+        'login_nonce' => wp_create_nonce('mobile_login'),
+        'error_message' => __('Bir hata oluştu', 'anvogue-child')
+    ));
+}
+add_action('wp_enqueue_scripts', 'mobile_nav_localize_script');
+
+// Kategori ikonları için admin panel entegrasyonu
+require_once get_stylesheet_directory() . '/inc/admin/category-icons.php';
+
+/**
+* AJAX Login Handler - Nonce kontrolü güncelendi
+*/
+function mobile_ajax_login() {
+    if (!check_ajax_referer('mobile_login', 'security', false)) {
+        wp_send_json_error('Güvenlik doğrulaması başarısız');
+        return;
+    }
+    
+    $info = array();
+    $info['user_login'] = sanitize_user($_POST['username']);
+    $info['user_password'] = $_POST['password'];
+    $info['remember'] = $_POST['rememberme'];
+
+    $user_signon = wp_signon($info, false);
+    if (is_wp_error($user_signon)) {
+        wp_send_json_error($user_signon->get_error_message());
+    } else {
+        wp_send_json_success('Giriş başarılı');
+    }
+}
+add_action('wp_ajax_nopriv_mobile_ajax_login', 'mobile_ajax_login');
+
+function add_remix_icons() {
+    wp_enqueue_style('remix-icons', 'https://cdn.jsdelivr.net/npm/remixicon@3.5.0/fonts/remixicon.css');
+}
+add_action('wp_enqueue_scripts', 'add_remix_icons');
+
+// Header search assets
+function enqueue_header_search_assets() {
+    wp_enqueue_style(
+        'header-search',
+        get_stylesheet_directory_uri() . '/assets/css/header-search.css',
+        array(),
+        filemtime(get_stylesheet_directory() . '/assets/css/header-search.css')
+    );
+    
+    wp_enqueue_script(
+        'header-search',
+        get_stylesheet_directory_uri() . '/assets/js/header-search.js',
+        array('jquery'),
+        filemtime(get_stylesheet_directory() . '/assets/js/header-search.js'),
+        true
+    );
+}
+add_action('wp_enqueue_scripts', 'enqueue_header_search_assets');
+
+// Navbar hesap menüsü için template part önceliğini değiştir - sadece mobil için
+add_filter('template_include_part', function($template, $slug, $name) {
+    // Sadece mobil cihazlarda ve myaccount template'i için işlem yap
+    if ($slug === 'template-parts/header/elements/myaccount' && $name === '' && wp_is_mobile()) {
+        return get_stylesheet_directory() . '/template-parts/header/elements/navaccount.php';
+    }
+    
+    // Masaüstünde myaccount template'ini tamamen engelle
+    if ($slug === 'template-parts/header/elements/myaccount' && !wp_is_mobile()) {
+        return false;
+    }
+    return $template;
+}, 10, 3);
+
+// Masaüstünde navaccount elementini tamamen kaldır
+add_action('wp_footer', function() {
+    if (!wp_is_mobile()) {
+        ?>
+        <style>
+            .navaccount-wrapper,
+            .navaccount-menu {
+                display: none !important;
+            }
+        </style>
+        <?php
+    }
+}, 999);
+
+// Header builder'ı özelleştir
+function override_header_builder_elements($elements) {
+    // myaccount elementini tamamen kaldır
+    if (isset($elements['myaccount'])) {
+        unset($elements['myaccount']);
+    }
+    return $elements;
+}
+add_filter('pls_header_builder_elements', 'override_header_builder_elements', 20);
+
+// Template yüklemesini engelle
+function prevent_myaccount_template_loading($template, $slug, $name) {
+    if ($slug === 'template-parts/header/elements/myaccount') {
+        return false; // Template'i yükleme
+    }
+    return $template;
+}
+add_filter('template_include_part', 'prevent_myaccount_template_loading', 20, 3);
+
+// Ana temadan myaccount hook'unu kaldır
+function remove_myaccount_hooks() {
+    remove_action('pls_header_myaccount', 'pls_template_header_myaccount');
+    remove_action('pls_header_builder_myaccount', 'pls_template_header_myaccount');
+}
+add_action('init', 'remove_myaccount_hooks');
+
+/**
+* MyAccount elementlerini tamamen kaldır
+*/
+function remove_myaccount_completely() {
+    // Header builder'dan myaccount elementini kaldır
+    add_filter('pls_header_builder_elements', function($elements) {
+        unset($elements['myaccount']);
+        return $elements;
+    }, 20);
+
+    // Ana temadaki tüm myaccount hook'larını kaldır
+    remove_all_actions('pls_header_myaccount');
+    remove_all_actions('pls_header_builder_myaccount');
+    remove_all_actions('pls_footer_myaccount');
+    remove_all_actions('pls_after_footer_myaccount');
+
+    // Template yüklemesini engelle
+    add_filter('template_include_part', function($template, $slug, $name) {
+        if (strpos($slug, 'myaccount') !== false) {
+            return false;
+        }
+        return $template;
+    }, 20, 3);
+
+    // Widget alanından myaccount widget'ını kaldır
+    add_filter('sidebars_widgets', function($widgets) {
+        foreach ($widgets as $sidebar => $widget_list) {
+            if (is_array($widget_list)) {
+                $widgets[$sidebar] = array_filter($widget_list, function($widget) {
+                    return strpos($widget, 'myaccount') === false;
+                });
+            }
+        }
+        return $widgets;
+    });
+
+    // Footer'dan myaccount elementini kaldır
+    add_filter('pls_footer_elements', function($elements) {
+        if (isset($elements['myaccount'])) {
+            unset($elements['myaccount']);
+        }
+        return $elements;
+    }, 20);
+}
+add_action('init', 'remove_myaccount_completely', 5);
+
+/**
+* Tema başlatılmadan önce myaccount elementlerini devre dışı bırak
+*/
+function disable_myaccount_before_theme() {
+    // Tema özelliklerini filtrele
+    add_filter('theme_mod_pls_header_myaccount', '__return_false');
+    add_filter('theme_mod_pls_footer_myaccount', '__return_false');
+
+    // Myaccount template'lerini yüklemeyi engelle
+    add_filter('pls_load_template_part', function($load, $slug) {
+        if (strpos($slug, 'myaccount') !== false) {
+            return false;
+        }
+        return $load;
+    }, 20, 2);
+}
+add_action('after_setup_theme', 'disable_myaccount_before_theme', 0);
+
+/**
+* Mobil navbar için hesap işlevselliğini koru
+*/
+function keep_mobile_account_functionality() {
+    if (wp_is_mobile()) {
+        add_filter('template_include_part', function($template, $slug, $name) {
+            if ($slug === 'template-parts/header/elements/navaccount') {
+                return get_stylesheet_directory() . '/template-parts/header/elements/navaccount.php';
+            }
+            return $template;
+        }, 30, 3);
+    }
+}
+add_action('template_redirect', 'keep_mobile_account_functionality');
+
+// Ana temanın mobile navbar'ını tamamen devre dışı bırak
+function disable_parent_theme_mobile_navbar() {
+    // Ana temanın tüm mobile navbar hook'larını kaldır
+    remove_action('wp_footer', 'anvogue_add_mobile_navbar', 10);
+    remove_action('wp_footer', 'anvogue_mobile_navbar', 10);
+    remove_action('wp_enqueue_scripts', 'anvogue_enqueue_mobile_navbar', 10);
+
+    // Ana temanın mobile navbar template'ini yüklemeyi engelle
+    add_filter('template_include', function($template) {
+        if (strpos($template, 'mobile-bottom-navbar.php') !== false) {
+            return locate_template('template-parts/mobile/mobile-bottom-navbar.php');
+        }
+        return $template;
+    }, 999);
+}
+add_action('after_setup_theme', 'disable_parent_theme_mobile_navbar', 0);
+
+// Child temanın mobile navbar'ını yükle
+function anvogue_child_mobile_navbar() {
+    if (wp_is_mobile()) {
+        get_template_part('template-parts/mobile/mobile-bottom-navbar');
+    }
+}
+add_action('wp_footer', 'anvogue_child_mobile_navbar', 20);
+
+// Tag functions
+require_once get_stylesheet_directory() . '/inc/tag-functions.php';
+require_once get_stylesheet_directory() . '/inc/single-functions.php';
+
+/**
+* Tag sayfası için performans optimizasyonları
+*/
+function ongaraj_tag_performance_optimizations() {
+    if (is_product_tag()) {
+        // CSS'i inline et
+        add_filter('style_loader_tag', function($tag, $handle) {
+            if ('tag-styles' === $handle) {
+                return str_replace(' href', ' data-href', $tag);
+            }
+            return $tag;
+        }, 10, 2);
+
+        // JavaScript'i defer et
+        add_filter('script_loader_tag', function($tag, $handle) {
+            if (!is_admin() && !in_array($handle, ['jquery'])) {
+                return str_replace(' src', ' defer src', $tag);
+            }
+            return $tag;
+        }, 10, 2);
+
+        // Browser cache
+        add_action('template_redirect', function() {
+            $cache_time = WEEK_IN_SECONDS;
+            header('Cache-Control: public, max-age=' . $cache_time);
+            header('Expires: ' . gmdate('D, d M Y H:i:s', time() + $cache_time) . ' GMT');
+        });
+    }
+}
+add_action('wp', 'ongaraj_tag_performance_optimizations');
+
+// Tag sayfası için önbellek
+add_action('template_redirect', function() {
+    if (is_product_tag()) {
+        header('Cache-Control: public, max-age=3600');
+        header('Vary: Accept-Encoding');
+    }
+});
+
+// Tag sayfası için CSS/JS optimizasyonu
+add_action('wp_enqueue_scripts', function() {
+    if (is_product_tag()) {
+        // Kritik CSS'i inline ekle
+        $critical_css = file_get_contents(get_stylesheet_directory() . '/assets/css/tag-critical.css');
+        wp_add_inline_style('tag-styles', $critical_css);
+        
+        // Gereksiz scriptleri kaldır
+        wp_dequeue_style('wp-block-library');
+        wp_dequeue_style('wc-block-style');
+    }
+}, 100);
+
+// Tag sayfası için resim optimizasyonu
+add_filter('wp_get_attachment_image_attributes', function($attr, $attachment) {
+    if (is_product_tag()) {
+        $attr['loading'] = 'lazy';
+        $attr['decoding'] = 'async';
+    }
+    return $attr;
+}, 10, 2);
+
+function enqueue_jquery_cookie() {
+    wp_enqueue_script('jquery-cookie', 'https://cdnjs.cloudflare.com/ajax/libs/jquery-cookie/1.4.1/jquery.cookie.min.js', array('jquery'), '1.4.1', true);
+}
+add_action('wp_enqueue_scripts', 'enqueue_jquery_cookie');
+
+// Mini sepet ve Quick View'i tamamen devre dışı bırak
+function disable_minicart_and_quickview() {
+    // Ana temanın mini sepet ve quick view hook'larını kaldır
+    remove_action('wp_footer', 'pls_minicart_slide', 10);
+    remove_action('wp_footer', 'pls_add_minicart', 10);
+    remove_action('wp_footer', 'pls_quick_view_slide', 10);
+    remove_action('wp_enqueue_scripts', 'pls_enqueue_minicart', 10);
+    
+    add_action('wp_footer', function() {
+        ?>
+        <style>
+            .pls-quick-view-slide,
+            .pls-mask-overaly,
+            .pls-minicart-slide,
+            .widget_shopping_cart,
+            .widget_shopping_cart_content {
+                display: none !important;
+                visibility: hidden !important;
+                opacity: 0 !important;
+                pointer-events: none !important;
+                width: 0 !important;
+                height: 0 !important;
+                position: absolute !important;
+                left: -9999px !important;
+            }
+        </style>
+        <script>
+            jQuery(document).ready(function($) {
+                // Tüm ilgili elementleri kaldır
+                $('.pls-quick-view-slide, .pls-mask-overaly, .pls-minicart-slide, .widget_shopping_cart, .widget_shopping_cart_content').remove();
+                
+                // Sadece quick view butonunu devre dışı bırak
+                $('.pls-quick-view-btn').removeAttr('href').css('pointer-events', 'none');
+                
+                // Event listener'ları kaldır
+                $(document).off('click', '.pls-close-btn');
+                $(document).off('click', '.pls-quick-view-btn');
+                
+                // Mini sepet açma fonksiyonunu override et
+                window.pls_open_minicart = function() { return false; };
+                window.pls_close_minicart = function() { return false; };
+            });
+        </script>
+        <?php
+    }, 999);
+
+    // Tema özelliklerini devre dışı bırak
+    add_filter('theme_mod_pls_shop_quick_view', '__return_false');
+    add_filter('theme_mod_pls_shop_quick_view_button', '__return_false');
+    add_filter('theme_mod_pls_shop_minicart', '__return_false');
+}
+add_action('init', 'disable_minicart_and_quickview', 5);
+
+// Sadece sepet sayısı için fragment güncellemesi yap
+add_filter('woocommerce_add_to_cart_fragments', function($fragments) {
+    // Sadece sepet sayısını güncelle, mini sepet içeriğini güncelleme
+    $cart_count = WC()->cart->get_cart_contents_count();
+    $fragments['.pls-header-cart-count'] = '<span class="pls-header-cart-count">' . $cart_count . '</span>';
+    
+    // Mini sepet fragmentlerini kaldır
+    unset($fragments['.widget_shopping_cart_content']);
+    unset($fragments['.pls-minicart-slide']);
+    
+    return $fragments;
+}, 999);
+
+// Mini sepet için tüm aksiyonları kaldır
+add_action('wp', function() {
+    remove_all_actions('woocommerce_widget_shopping_cart_buttons');
+    remove_all_actions('woocommerce_widget_shopping_cart_total');
+    remove_all_actions('woocommerce_widget_shopping_cart_before_buttons');
+    remove_all_actions('woocommerce_widget_shopping_cart_after_buttons');
+}, 100);
+
+add_filter( 'big_image_size_threshold', '__return_false' );
+
+// Ödeme sayfası stil ve scriptlerini ekle
+function add_payment_assets() {
+    if (is_checkout()) {
+        wp_enqueue_style('payment-styles', get_stylesheet_directory_uri() . '/assets/css/payment.css', array(), '1.0.0');
+        wp_enqueue_script('payment-scripts', get_stylesheet_directory_uri() . '/assets/js/payment.js', array('jquery'), '1.0.0', true);
+    }
+}
+add_action('wp_enqueue_scripts', 'add_payment_assets');
+
+// Standart WooCommerce ödeme formunu kaldır
+add_action('init', function() {
+    remove_action('woocommerce_checkout_order_review', 'woocommerce_checkout_payment', 20);
+});
+
+// Kredi kartı ödemesi başarısız olduğunda sepeti koru
+add_action('woocommerce_checkout_process', function() {
+    // Sadece kredi kartı ödemesi için işlem yap
+    if (isset($_POST['payment_method']) && $_POST['payment_method'] === 'mokapay') {
+        // Mevcut sepet verilerini geçici olarak sakla
+        WC()->session->set('backup_cart', WC()->cart->get_cart_contents());
+    }
+}, 1);
+
+// Ödeme başarısız olduğunda sepeti geri yükle
+add_action('woocommerce_after_checkout_validation', function($data, $errors) {
+    if (isset($_POST['payment_method']) && $_POST['payment_method'] === 'mokapay' && !empty($errors->get_error_messages())) {
+        // Backup'tan sepeti geri yükle
+        $backup_cart = WC()->session->get('backup_cart');
+        if (!empty($backup_cart)) {
+            WC()->cart->empty_cart();
+            foreach ($backup_cart as $cart_item_key => $cart_item) {
+                WC()->cart->add_to_cart(
+                    $cart_item['product_id'],
+                    $cart_item['quantity'],
+                    $cart_item['variation_id'] ?? 0,
+                    $cart_item['variation'] ?? array(),
+                    $cart_item
+                );
+            }
+        }
+    }
+}, 10, 2);
+
+// Başarılı ödemeden sonra backup'ı temizle
+add_action('woocommerce_checkout_order_processed', function($order_id) {
+    if (isset($_POST['payment_method']) && $_POST['payment_method'] === 'mokapay') {
+        WC()->session->set('backup_cart', null);
+    }
+});
+
+// WooCommerce fiyat formatını değiştir
+add_filter('wc_price', 'custom_price_format', 10, 4);
+function custom_price_format($return, $price, $args, $unformatted_price) {
+    // Fiyatı direkt olarak işle
+    $price = floatval($unformatted_price);
+    
+    // Küsürat kontrolü
+    $has_decimals = round($price * 100) % 100 > 0;
+    
+    // Fiyat formatını ayarla
+    $formatted_price = number_format(
+        $price,
+        $has_decimals ? 2 : 0, // Küsürat varsa 2, yoksa 0 basamak
+        ',', // Ondalık ayracı
+        '.' // Binlik ayracı
+    );
+    
+    return $formatted_price . ' TL';
+}
+
+// WooCommerce para birimi simgesini değiştir
+add_filter('woocommerce_currency_symbol', 'change_currency_symbol', 10, 2);
+function change_currency_symbol($currency_symbol, $currency) {
+    if ($currency === 'TRY') {
+        return '';
+    }
+    return $currency_symbol;
+}
+
+// Checkout validasyonu için yeni fonksiyon ekle - Nonce kontrolü eklendi
+add_action('woocommerce_checkout_process', 'check_terms_agreement_validation');
+function check_terms_agreement_validation() {
+    // Nonce kontrolü
+    if (!wp_verify_nonce($_POST['woocommerce-process-checkout-nonce'], 'woocommerce-process_checkout')) {
+        wc_add_notice('Güvenlik doğrulaması başarısız. Lütfen sayfayı yenileyin.', 'error');
+        return;
+    }
+    
+    // Mesafeli satış sözleşmesi kontrolü
+    if (!isset($_POST['terms_agreement']) || $_POST['terms_agreement'] !== 'on') {
+        wc_add_notice('Lütfen mesafeli satış sözleşmesini onaylayın.', 'error');
+    }
+}
+
+// Checkout sayfasında terms_agreement alanını zorunlu yap
+add_filter('woocommerce_checkout_fields', 'add_terms_agreement_field');
+function add_terms_agreement_field($fields) {
+    $fields['order']['terms_agreement'] = array(
+        'type' => 'checkbox',
+        'required' => true,
+        'label' => 'Mesafeli Satış Sözleşmesi '
+    );
+    return $fields;
+}
+
+function override_ajax_search_completely() {
+    // Dequeue original ajax search script
+    wp_dequeue_script('pls-ajax-search');
+    wp_deregister_script('pls-ajax-search');
+    
+    // Add our custom ajax search script
+    wp_add_inline_script('jquery', '
+        jQuery(document).ready(function($) {
+            pls = pls || {};
+            pls.productLiveSearch = function() {
+                if (!pls_options.product_ajax_search) { return false; }
+                var serviceUrl = pls_options.ajax_url + "?action=pls_ajax_search";
+                $(".pls-ajax-search").each(function(){
+                    var append = $(this).find(".search-results-wrapper"),
+                        container = $(this),
+                        search_categories = $(this).find(".categories-filter"),
+                        product_cat = "";
+                    if (search_categories.length && search_categories.val() !== "") {
+                        product_cat = search_categories.val();
+                    }
+                    $(this).find(".search-field").devbridgeAutocomplete({
+                        minChars: 2,
+                        appendTo: append,
+                        triggerSelectOnValidInput: false,
+                        serviceUrl: serviceUrl,
+                        type: "POST",
+                        params: { "product_cat": product_cat, nonce: pls_options.ajax_search_nonce },
+                        onSearchStart: function () {
+                            container.find(".search-submit").removeClass("pls-spinner").addClass("pls-spinner");
+                        },
+                        onSearchComplete: function () {
+                            container.find(".search-submit").removeClass("pls-spinner");
+                        },
+                        beforeRender: function (container) {                    
+                            $(container).removeAttr("style");
+                        },
+                        formatResult: function (suggestion, currentValue) {                    
+                            var pattern = "(" + $.Autocomplete.utils.escapeRegExChars(currentValue) + ")";
+                            var html = "";
+                            if (suggestion.id != -1) {
+                                html += "<a href=\""+suggestion.url+"\" title=\""+ suggestion.value +"\">";
+                            }
+                            if(suggestion.img) html += "<img class=\"search-image\" src=\""+suggestion.img+"\">";
+                            html += "<div class=\"search-name\">"+suggestion.value.replace(new RegExp(pattern, "gi"), "<strong>$1<\/strong>")+"</div>";
+                            if(suggestion.price || suggestion.rating ) {
+                                html += "<div class=\"serch-price-rating\">";
+                                if(suggestion.price) html += "<span class=\"search-price\">"+suggestion.price+"</span>";
+                                if(suggestion.rating) html += "<span class=\"search-rating\">"+suggestion.rating+"</span>";
+                                html += "</div>";
+                            }
+                            if (suggestion.id != -1) {
+                                html += "</a>";
+                            }
+                            return html;
+                        }
+                    });
+                    if(search_categories.length){
+                        var searchForm = $(this).find(".search-field").devbridgeAutocomplete();
+                        search_categories.on("change", function(e){
+                            if(search_categories.val() != "") {
+                                product_cat = search_categories.val();
+                                searchForm.setOptions({
+                                    params: { "product_cat": product_cat, nonce: pls_options.nonce }
+                                });
+                            } else {
+                                searchForm.setOptions({
+                                    params: { "product_cat": "", nonce: pls_options.nonce }
+                                });
+                            }
+                            searchForm.hide();
+                            searchForm.onValueChange();
+                        });
+                    }
+                });
+            };
+            // Initialize immediately and after load
+            pls.productLiveSearch();
+            $(window).on("load", function() {
+                pls.productLiveSearch();
+            });
+        });
+    ', 'after');
+}
+add_action('wp_enqueue_scripts', 'override_ajax_search_completely', 100);
+
+// Override product not found text
+add_filter('gettext', function($translated_text, $text, $domain) {
+    if ($domain === 'anvogue') {
+        if ($text === 'No products found.') {
+            return 'Ürün bulunamadı.';
+        }
+    }
+    return $translated_text;
+}, 20, 3);
+
+// Contact widget metinlerini Türkçeleştir
+function customize_contact_widget_translations($translated_text, $text, $domain) {
+    if ($domain === 'anvogue-core') {
+        switch($text) {
+            case 'Email:':
+                return 'E-posta:';
+            case 'Phone:':
+                return 'Telefon:';
+            case 'Address:':
+                return 'Adres:';
+        }
+    }
+    return $translated_text;
+}
+add_filter('gettext', 'customize_contact_widget_translations', 20, 3);
+
+// Checkout validasyonu için yeni fonksiyon ekle - Nonce kontrolü eklendi
+add_action('woocommerce_checkout_process', 'check_vehicle_info_validation');
+function check_vehicle_info_validation() {
+    // Nonce kontrolü
+    if (!wp_verify_nonce($_POST['woocommerce-process-checkout-nonce'], 'woocommerce-process_checkout')) {
+        wc_add_notice('Güvenlik doğrulaması başarısız. Lütfen sayfayı yenileyin.', 'error');
+        return;
+    }
+    
+    // Araç bilgisi kontrolü
+    if (empty($_POST['vehicle_info'])) {
+        wc_add_notice('Lütfen araç marka, model ve yılı bilgisini giriniz.', 'error');
+    } elseif (strlen(trim($_POST['vehicle_info'])) < 5) {
+        wc_add_notice('Araç bilgisini lütfen doğru giriniz.', 'error');
+    }
+}
+
+// Araç bilgisini order meta olarak kaydet
+add_action('woocommerce_checkout_update_order_meta', 'save_vehicle_info_order_meta', 10, 1);
+function save_vehicle_info_order_meta($order_id) {
+    if (!empty($_POST['vehicle_info'])) {
+        update_post_meta($order_id, '_vehicle_info', sanitize_textarea_field($_POST['vehicle_info']));
+    }
+}
+
+// Admin siparişlerde araç bilgisini göster
+add_action('woocommerce_admin_order_data_after_billing_address', 'display_vehicle_info_in_admin_order', 10, 1);
+function display_vehicle_info_in_admin_order($order) {
+    $vehicle_info = get_post_meta($order->get_id(), '_vehicle_info', true);
+    if ($vehicle_info) {
+        echo '<p><strong>Araç Bilgisi:</strong> ' . esc_html($vehicle_info) . '</p>';
+    }
+}
+
+// Sipariş önizleme HTML'sini değiştir
+function add_vehicle_info_to_preview_html($order_preview_args, $order) {
+    // Ek bilgileri içerecek HTML
+    $additional_info_html = '';
+    
+    // Araç bilgisini al
+    $vehicle_info = get_post_meta($order->get_id(), '_vehicle_info', true);
+    if ($vehicle_info) {
+        $additional_info_html .= '<div style="margin-bottom: 8px;"><strong>Araç Bilgisi:</strong> ' . esc_html($vehicle_info) . '</div>';
+    }
+    
+    // Fatura tipini al
+    $billing_type = get_post_meta($order->get_id(), '_billing_type', true);
+    if ($billing_type === 'corporate') {
+        // Kurumsal fatura bilgilerini göster
+        $additional_info_html .= '<div style="margin-bottom: 8px;"><strong>Fatura Tipi:</strong> Kurumsal</div>';
+        $company = $order->get_billing_company();
+        if ($company) {
+            $additional_info_html .= '<div style="margin-bottom: 8px;"><strong>Firma Adı:</strong> ' . esc_html($company) . '</div>';
+        }
+        $tax_office = get_post_meta($order->get_id(), '_billing_tax_office', true);
+        if ($tax_office) {
+            $additional_info_html .= '<div style="margin-bottom: 8px;"><strong>Vergi Dairesi:</strong> ' . esc_html($tax_office) . '</div>';
+        }
+        $tax_number = get_post_meta($order->get_id(), '_billing_tax_number', true);
+        if ($tax_number) {
+            $additional_info_html .= '<div style="margin-bottom: 8px;"><strong>Vergi Numarası:</strong> ' . esc_html($tax_number) . '</div>';
+        }
+    } else {
+        $additional_info_html .= '<div style="margin-bottom: 8px;"><strong>Fatura Tipi:</strong> Bireysel</div>';
+    }
+    
+    // Eğer ek bilgiler varsa HTML'ye ekle
+    if (!empty($additional_info_html)) {
+        $info_container = '<div class="wc-order-preview-additional-info" style="padding: 0 16px 16px; border-top: 1px solid #e5e5e5; margin-top: 10px;">' .
+                          $additional_info_html .
+                          '</div>';
+        
+        // HTML'yi tablonun üstüne ekleyelim
+        $table_wrapper_start = '<div class="wc-order-preview-table-wrapper">';
+        $with_additional_info = $table_wrapper_start . $info_container;
+        
+        // item_html içindeki tabloyu bul ve önüne ek bilgileri ekle
+        if (strpos($order_preview_args['item_html'], $table_wrapper_start) !== false) {
+            $order_preview_args['item_html'] = str_replace(
+                $table_wrapper_start,
+                $with_additional_info,
+                $order_preview_args['item_html']
+            );
+        } else {
+            // Eğer tablonun başlangıcını bulamazsak, doğrudan HTML'nin başına ekleyelim
+            $order_preview_args['item_html'] = $info_container . $order_preview_args['item_html'];
+        }
+    }
+    
+    return $order_preview_args;
+}
+add_filter('woocommerce_admin_order_preview_get_order_details', 'add_vehicle_info_to_preview_html', 20, 2);
+
+function display_tax_info_in_admin_order($order) {
+    // Fatura tipini kontrol et
+    $billing_type = get_post_meta($order->get_id(), '_billing_type', true);
+    if ($billing_type === 'corporate') {
+        // Kurumsal fatura bilgilerini göster
+        $company = $order->get_billing_company(); // Firma adını siparişten direkt olarak al
+        $tax_office = get_post_meta($order->get_id(), '_billing_tax_office', true);
+        $tax_number = get_post_meta($order->get_id(), '_billing_tax_number', true);
+        
+        echo '<p><strong>Fatura Tipi:</strong> Kurumsal</p>';
+        if ($company) {
+            echo '<p><strong>Firma Adı:</strong> ' . esc_html($company) . '</p>';
+        }
+        if ($tax_office) {
+            echo '<p><strong>Vergi Dairesi:</strong> ' . esc_html($tax_office) . '</p>';
+        }
+        if ($tax_number) {
+            echo '<p><strong>Vergi Numarası:</strong> ' . esc_html($tax_number) . '</p>';
+        }
+    } else {
+        echo '<p><strong>Fatura Tipi:</strong> Bireysel</p>';
+    }
+}
+add_action('woocommerce_admin_order_data_after_billing_address', 'display_tax_info_in_admin_order', 10, 1);
+
+// Checkout nonce yenileme için ek güvenlik
+add_action('wp_ajax_refresh_checkout_security', 'refresh_checkout_security_handler');
+add_action('wp_ajax_nopriv_refresh_checkout_security', 'refresh_checkout_security_handler');
+
+function refresh_checkout_security_handler() {
+    // Eski nonce kontrolü yapmadan direkt yeni nonce'ları döndür
+    wp_send_json_success(array(
+        'checkout_nonce' => wp_create_nonce('checkout_actions'),
+        'address_nonce' => wp_create_nonce('address_actions'),
+        'process_checkout_nonce' => wp_create_nonce('woocommerce-process_checkout'),
+        'add_aparat_nonce' => wp_create_nonce('add-aparat-to-cart'),
+        'timestamp' => current_time('timestamp')
+    ));
+}
+
+// Checkout sayfasında session temizleme
+add_action('woocommerce_checkout_init', function() {
+    // Checkout başlangıcında session verilerini kontrol et
+    if (!WC()->session->get('checkout_init_' . session_id())) {
+        // İlk kez checkout'a giriliyorsa
+        WC()->session->set('checkout_init_' . session_id(), true);
+        
+        // Eski verileri temizle
+        WC()->session->set('chosen_shipping_address_id', null);
+        WC()->session->set('backup_cart', null);
+    }
+});
+
+// Checkout sayfasında güvenlik için ek kontroller
+add_action('woocommerce_checkout_process', function() {
+    // Session kontrolü
+    if (!session_id()) {
+        session_start();
+    }
+    
+    // Sepet kontrolü
+    if (WC()->cart->is_empty()) {
+        wc_add_notice('Sepetiniz boş. Lütfen önce ürün ekleyin.', 'error');
+        return;
+    }
+    
+    // Stok kontrolü
+    foreach (WC()->cart->get_cart() as $cart_item) {
+        $product = $cart_item['data'];
+        if (!$product->is_in_stock()) {
+            wc_add_notice(sprintf('%s ürünü stokta yok.', $product->get_name()), 'error');
+            return;
+        }
+    }
+}, 5);
+
+// AJAX için güvenlik başlıkları
+add_action('wp_ajax_*', function() {
+    if (defined('DOING_AJAX') && DOING_AJAX) {
+        header('X-Content-Type-Options: nosniff');
+        header('X-Frame-Options: DENY');
+        header('X-XSS-Protection: 1; mode=block');
+    }
+}, 1);
+
+add_action('wp_ajax_nopriv_*', function() {
+    if (defined('DOING_AJAX') && DOING_AJAX) {
+        header('X-Content-Type-Options: nosniff');
+        header('X-Frame-Options: DENY');
+        header('X-XSS-Protection: 1; mode=block');
+    }
+}, 1);
+
+// Checkout sayfasında JavaScript hata yakalama
+add_action('wp_footer', function() {
+    if (is_checkout()) {
+        ?>
+        <script>
+            window.addEventListener('error', function(e) {
+                console.log('Checkout JS Error:', e.error);
+                // Hata durumunda nonce'ları yenile
+                if (typeof ongarajCheckout !== 'undefined') {
+                    jQuery.ajax({
+                        url: ongarajCheckout.ajaxUrl,
+                        type: 'POST',
+                        data: {
+                            action: 'refresh_checkout_security'
+                        },
+                        success: function(response) {
+                            if (response.success) {
+                                ongarajCheckout.checkout_nonce = response.data.checkout_nonce;
+                                ongarajCheckout.address_nonce = response.data.address_nonce;
+                                jQuery('input[name="woocommerce-process-checkout-nonce"]').val(response.data.process_checkout_nonce);
+                            }
+                        }
+                    });
+                }
+            });
+        </script>
+        <?php
+    }
+}, 1000);
+
+// Son güvenlik kontrolü - Checkout işlemi tamamlanmadan önce
+add_action('woocommerce_checkout_order_processed', function($order_id) {
+    $order = wc_get_order($order_id);
+    
+    // Sipariş verilerini kontrol et
+    if (!$order) {
+        return;
+    }
+    
+// Güvenlik log'u
+error_log(sprintf('Checkout completed for order #%d, User: %s, IP: %s',
+    $order_id,
+    get_current_user_id(),
+    $_SERVER['REMOTE_ADDR'] ?? 'unknown'
+));
+
+// Session temizleme
+WC()->session->set('backup_cart', null);
+WC()->session->set('chosen_shipping_address_id', null);
+WC()->session->set('checkout_init_' . session_id(), null);
+
+}, 10, 1);
+
+function debug_checkout_errors() {
+    if (is_checkout()) {
+        // Her checkout işlemi başlangıcında log
+        add_action('woocommerce_checkout_process', function() {
+            error_log('CHECKOUT BAŞLADI - Kullanıcı: ' . get_current_user_id() . ' Session: ' . session_id() . ' IP: ' . ($_SERVER['REMOTE_ADDR'] ?? 'unknown'));
+        }, 1);
+        
+        // Validasyon sonrası (hem hata hem başarı)
+        add_action('woocommerce_after_checkout_validation', function($data, $errors) {
+            if (!empty($errors->get_error_messages())) {
+                error_log('CHECKOUT HATA - Hatalar: ' . print_r($errors->get_error_messages(), true));
+                error_log('CHECKOUT HATA - Form Verileri: ' . print_r($_POST, true));
+            } else {
+                error_log('CHECKOUT VALİDASYON BAŞARILI - Kullanıcı: ' . get_current_user_id());
+            }
+        }, 10, 2);
+        
+        // Ödeme işlemi başlarken
+        add_action('woocommerce_checkout_order_processed', function($order_id) {
+            error_log('SİPARİŞ OLUŞTURULDU - Order ID: ' . $order_id . ' Kullanıcı: ' . get_current_user_id());
+        }, 5, 1);
+        
+        // Form submit edildiğinde (JavaScript tarafında)
+        add_action('wp_footer', function() {
+            ?>
+            <script>
+            jQuery(document).ready(function($) {
+                $('form.checkout').on('submit', function() {
+                    console.log('Checkout formu gönderiliyor...');
+                    // PHP'ye AJAX ile bilgi gönder
+                    $.ajax({
+                        url: '<?php echo admin_url('admin-ajax.php'); ?>',
+                        type: 'POST',
+                        data: {
+                            action: 'log_checkout_submit',
+                            user_id: '<?php echo get_current_user_id(); ?>',
+                            timestamp: new Date().getTime()
+                        },
+                        async: false // Senkron yapıyoruz ki form submit edilmeden önce log atılsın
+                    });
+                });
+            });
+            </script>
+            <?php
+        });
+    }
+}
+add_action('init', 'debug_checkout_errors');
+
+// AJAX handler for form submit logging
+function log_checkout_submit() {
+    error_log('CHECKOUT FORM SUBMIT - Kullanıcı: ' . sanitize_text_field($_POST['user_id']) . ' Timestamp: ' . sanitize_text_field($_POST['timestamp']));
+    wp_die();
+}
+add_action('wp_ajax_log_checkout_submit', 'log_checkout_submit');
+add_action('wp_ajax_nopriv_log_checkout_submit', 'log_checkout_submit');
+
+// Checkout sayfasına girildiğinde log
+function log_checkout_page_visit() {
+    if (is_checkout() && !is_wc_endpoint_url('order-received')) {
+        error_log('CHECKOUT SAYFASI ZİYARETİ - Kullanıcı: ' . get_current_user_id() . ' IP: ' . ($_SERVER['REMOTE_ADDR'] ?? 'unknown') . ' User Agent: ' . ($_SERVER['HTTP_USER_AGENT'] ?? 'unknown'));
+    }
+}
+add_action('wp', 'log_checkout_page_visit');
+
+// AJAX istekleri için özel logging
+function log_checkout_ajax() {
+    if (defined('DOING_AJAX') && DOING_AJAX && isset($_POST['action'])) {
+        $checkout_actions = ['add_aparat_to_cart', 'get_checkout_address', 'save_address', 'refresh_checkout_nonces'];
+        if (in_array($_POST['action'], $checkout_actions)) {
+            error_log('CHECKOUT AJAX - Action: ' . $_POST['action'] . ' Kullanıcı: ' . get_current_user_id() . ' IP: ' . ($_SERVER['REMOTE_ADDR'] ?? 'unknown'));
+        }
+    }
+}
+add_action('wp_ajax_add_aparat_to_cart', 'log_checkout_ajax', 1);
+add_action('wp_ajax_nopriv_add_aparat_to_cart', 'log_checkout_ajax', 1);
+add_action('wp_ajax_get_checkout_address', 'log_checkout_ajax', 1);
+add_action('wp_ajax_save_address', 'log_checkout_ajax', 1);
+add_action('wp_ajax_refresh_checkout_nonces', 'log_checkout_ajax', 1);
+add_action('wp_ajax_nopriv_refresh_checkout_nonces', 'log_checkout_ajax', 1);
+
+add_action('my_hourly_event', 'do_this_hourly'); // Permalink için ekledim
+ 
+function my_activation() {
+    if ( !wp_next_scheduled( 'my_hourly_event' ) ) {
+        wp_schedule_event(time(), 'hourly', 'my_hourly_event');
+    }
+}
+ 
+add_action('wp', 'my_activation');
+ 
+function do_this_hourly() {
+    global $wp_rewrite;
+    $wp_rewrite->flush_rules();
+}
+?>
